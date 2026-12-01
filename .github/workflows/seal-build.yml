@@ -1,0 +1,63 @@
+name: seal-build
+
+on:
+  workflow_dispatch:
+
+jobs:
+  pack:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.24.x'
+          cache: false
+      - name: Build module zip
+        run: |
+          set -euo pipefail
+          BASE=41ac8693c5c10a92ea1ff5ac3a7f95646f6123b0
+          if ! git cat-file -e "$BASE^{commit}" 2>/dev/null; then git fetch --no-tags origin "$BASE"; fi
+          STAGE="$RUNNER_TEMP/stage"
+          mkdir -p "$STAGE"
+          tar --exclude=.git --exclude=.github --exclude=.gitignore -cf - . | tar -xf - -C "$STAGE"
+          # .travis.yml ships in the published module zip; keep upstream's file there.
+          git show "$BASE:.travis.yml" > "$STAGE/.travis.yml"
+          HELPER="$RUNNER_TEMP/helper"
+          mkdir -p "$HELPER"
+          cd "$HELPER"
+          go mod init sealhelper
+          go get golang.org/x/mod@v0.24.0
+          cat > main.go <<'GOEOF'
+          package main
+
+          import (
+              "os"
+
+              "golang.org/x/mod/module"
+              "golang.org/x/mod/zip"
+          )
+
+          func main() {
+              out, err := os.Create(os.Args[3])
+              if err != nil {
+                  panic(err)
+              }
+              defer out.Close()
+              mv := module.Version{Path: os.Args[1], Version: os.Args[2]}
+              if err := zip.CreateFromDir(out, mv, os.Args[4]); err != nil {
+                  panic(err)
+              }
+          }
+          GOEOF
+          mkdir -p "$GITHUB_WORKSPACE/dist"
+          go run . github.com/Masterminds/goutils v1.1.0 "$GITHUB_WORKSPACE/dist/v1.1.0.zip" "$STAGE"
+          unzip -l "$GITHUB_WORKSPACE/dist/v1.1.0.zip"
+          n=$(unzip -Z1 "$GITHUB_WORKSPACE/dist/v1.1.0.zip" | wc -l)
+          test "$n" -eq 13
+      - uses: actions/upload-artifact@v4
+        with:
+          name: v1.1.0.zip
+          path: dist/v1.1.0.zip
